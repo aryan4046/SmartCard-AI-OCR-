@@ -1,0 +1,9 @@
+# Optional local multilingual OCR engines.
+# Install one or both if you want offline OCR in addition to OpenAI Vision.
+# For Gujarati + Hindi + English support, OpenAI Vision (gpt-4o-mini) is recommended
+# for highest accuracy and works out-of-the-box with just OPENAI_API_KEY.
+
+paddlepaddle>=2.6.1
+paddleocr>=2.8.1
+# OR lightweight alternative (English + Hindi / Devanagari):
+# easyocr>=1.7.1

@@ -1,0 +1,31 @@
+# Environment & secrets (NEVER commit API keys or JWT secrets!)
+.env
+backend/.env
+frontend/.env
+*.local
+
+# Runtime data (NEVER commit personal contacts, card images, or Excel files!)
+backend/data/smartcard.db*
+backend/data/uploads/
+backend/data/excel/
+backend/data/tessdata/
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+env/
+.pytest_cache/
+
+# Node / Vite
+frontend/node_modules/
+frontend/dist/
+node_modules/
+dist/
+
+# Logs & OS junk
+*.log
+.DS_Store
+Thumbs.db

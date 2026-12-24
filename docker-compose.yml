@@ -1,0 +1,40 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: smartcard_postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: smartcard_ai
+      POSTGRES_USER: smartcard
+      POSTGRES_PASSWORD: smartcard_password
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U smartcard -d smartcard_ai"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  backend:
+    build: ./backend
+    container_name: smartcard_backend
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgresql://smartcard:smartcard_password@postgres:5432/smartcard_ai
+      JWT_SECRET: change-this-in-production-to-a-long-random-secret
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      OPENAI_MODEL: ${OPENAI_MODEL:-gpt-4o-mini}
+      CORS_ORIGINS: http://localhost:5173,http://127.0.0.1:5173
+    ports:
+      - "8000:8000"
+    volumes:
+      - backend_data:/app/data
+
+volumes:
+  pgdata:
+  backend_data:
