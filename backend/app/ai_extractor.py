@@ -62,14 +62,58 @@ def _clean_ocr_edge_noise(line: str) -> str:
     return s.strip()
 
 
-def _format_phone_clean(raw: str) -> str:
-    """Format 10-digit Indian mobile numbers cleanly as '+91 XXXXX XXXXX'."""
-    digits = re.sub(r"\D", "", raw)
+def _format_single_phone(raw: str) -> str:
+    """
+    Format ONE phone number cleanly while NEVER dropping digits or eating the last digit
+    into the country code.
+    """
+    s = raw.strip()
+    if not s:
+        return ""
+    has_plus = s.startswith("+")
+    digits = re.sub(r"\D", "", s)
+    if not digits:
+        return ""
+    # Strip international exit prefix '00' -> treat as '+'
+    if digits.startswith("00") and len(digits) >= 12:
+        digits = digits[2:]
+        has_plus = True
+    # Indian mobile: 12 digits starting with 91 + [6-9] (country code kept separate from 10-digit mobile!)
     if len(digits) == 12 and digits.startswith("91") and digits[2] in "6789":
         return f"+91 {digits[2:7]} {digits[7:]}"
+    # Preserve Indian STD landlines (e.g. '079-26307402', '022 24123456', '0261-2345678') verbatim!
+    if re.fullmatch(r"0\d{2,4}[\s\-]\d{6,8}", s):
+        return _normalize_phone(s)
+    # Indian mobile with trunk '0' (no STD separator): 11 digits starting with 0 + [6-9]
+    if len(digits) == 11 and digits.startswith("0") and digits[1] in "6789":
+        return f"+91 {digits[1:6]} {digits[6:]}"
+    # Bare 10-digit Indian mobile starting with [6-9]
     if len(digits) == 10 and digits[0] in "6789":
         return f"+91 {digits[:5]} {digits[5:]}"
-    return _normalize_phone(raw)
+    # Preserve international numbers with full country code & all subscriber digits intact
+    if has_plus and len(digits) >= 8:
+        return f"+{digits}"
+    return _normalize_phone(s)
+
+
+def _format_phone_clean(raw: str) -> str:
+    """
+    Format single OR multiple phone numbers (comma/slash/semicolon/pipe separated)
+    without ever merging digits across numbers or dropping any trailing digits.
+    """
+    s = (raw or "").strip()
+    if not s:
+        return ""
+    parts = [p.strip() for p in re.split(r"[,;/|\n]+", s) if p.strip()]
+    formatted: list[str] = []
+    seen_digits: set[str] = set()
+    for p in parts:
+        fp = _format_single_phone(p)
+        d = re.sub(r"\D", "", fp)
+        if fp and len(d) >= 7 and d not in seen_digits:
+            seen_digits.add(d)
+            formatted.append(fp)
+    return ", ".join(formatted)
 
 
 def _looks_like_person_name(line: str) -> bool:
@@ -168,7 +212,13 @@ def is_groq_configured() -> bool:
     return bool(key and key.startswith("gsk_"))
 _EMAIL_RE = re.compile(r"\b[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}\b")
 _URL_RE = re.compile(r"(?:https?://)?(?:www\.)?[a-zA-Z0-9\-]+(?:\.[a-zA-Z0-9\-]+)+(?:/[^\s,;)]*)?", re.IGNORECASE)
-_PHONE_RE = re.compile(r"(?:\+91[\s\-]?|0)?[6-9]\d{4}[\s\-]?\d{5}|\+?\d{1,3}[\s\-]\(?\d{2,4}\)?[\s\-]\d{3,4}[\s\-]\d{3,4}")
+_PHONE_RE = re.compile(
+    r"(?:(?:\+|00)?91[\s\-]?)?[6-9]\d{4}[\s\-]?\d{5}"
+    r"|(?:(?:\+|00)?91[\s\-]?)?[6-9]\d{1}[\s\-]?\d{3}[\s\-]?\d{2}[\s\-]?\d{3}"
+    r"|(?:(?:\+|00)?91[\s\-]?)?[6-9]\d{2}[\s\-]?\d{3}[\s\-]?\d{4}"
+    r"|\+\d{1,3}[\s\-]?\(?\d{1,4}\)?[\s\-]?\d{3,5}[\s\-]?\d{3,5}"
+    r"|\b0\d{2,4}[\s\-]\d{6,8}\b"
+)
 
 _SOCIAL_PATTERNS = {
     "linkedin": re.compile(r"(?:https?://)?(?:www\.)?linkedin\.com/[^\s,;)]+", re.IGNORECASE),
@@ -345,6 +395,13 @@ def extract_with_groq(
         "Infer \"industry\" concisely from the company name, services, and products (not from bank/payment footer details). "
         "CRITICAL SCRIPT RULE: Read Gujarati (ગુજરાતી) and Hindi (हिन्दी) characters carefully and faithfully! "
         "Keep Gujarati/Hindi company names, person names, and addresses in their exact original Unicode script (do NOT loosely guess or mistransliterate into English words). "
+        "ICON & LOGO RECOGNITION RULE: Visiting cards use small icons/logos (often inside colored circles) instead of text labels! "
+        "Carefully detect Phone/Call icons, WhatsApp icons, Mail/Envelope icons, and Globe/Website icons and extract the exact value beside each icon. "
+        "If a number sits next to a WhatsApp icon, also save it in \"social_links.whatsapp\". "
+        "PHONE NUMBER CRITICAL RULE: NEVER count the country code (+91, 91, +1, +44, +971, etc.) as part of the 10-digit subscriber number, "
+        "and NEVER drop the last digit of ANY phone number! Verify every single digit carefully. "
+        "Extract EVERY phone number printed anywhere on the card (1, 2, 3, or more): put the FIRST number in \"mobile_number\" "
+        "and ALL remaining numbers comma-separated in \"alternate_phone\". "
         "Format +91 mobile numbers as '+91 XXXXX XXXXX'. "
         "If a person's name is absent (e.g., shop/charity card), return \"\" for \"person_name\". "
         "Return ONLY a valid JSON object with these exact keys:\n"
@@ -769,17 +826,19 @@ def parse_card_text_heuristic(front_text: str, back_text: str = "", engine: str 
             result["website"] = candidate if candidate.startswith("http") else f"https://{candidate}"
             break
 
-    # Phone numbers (clean formatting: +91 XXXXX XXXXX)
+    # Phone numbers (keep ALL digits, preserve country code separately, save ALL multiple numbers!)
     phones: list[str] = []
+    seen_phone_digits: set[str] = set()
     for m in _PHONE_RE.finditer(combined):
-        raw_p = _format_phone_clean(m.group(0))
+        raw_p = _format_single_phone(m.group(0))
         digits = re.sub(r"\D", "", raw_p)
-        if 10 <= len(digits) <= 13 and all(re.sub(r"\D", "", p) != digits for p in phones):
+        if 8 <= len(digits) <= 15 and digits not in seen_phone_digits:
+            seen_phone_digits.add(digits)
             phones.append(raw_p)
     if phones:
         result["mobile_number"] = phones[0]
     if len(phones) > 1:
-        result["alternate_phone"] = phones[1]
+        result["alternate_phone"] = ", ".join(phones[1:])
 
     # Bank payment line check: extract crisp 'AC Name : <Official Company Name>' if present (handles OCR 'AC Nar-ne')
     ac_name_match = re.search(r"\bA/?C\s*Na(?:m|r[\-]?n)e\s*[:\-]\s*([^\n\r]+)", combined, re.IGNORECASE)

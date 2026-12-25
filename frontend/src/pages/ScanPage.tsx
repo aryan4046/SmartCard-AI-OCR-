@@ -328,6 +328,9 @@ export const ScanPage: React.FC<ScanPageProps> = ({ onContactSaved, onSelectCont
             <ResultItem label="Designation" value={c.designation} />
             <ResultItem label="Company Name" value={c.company_name} icon={Building2} />
             <ResultItem label="Mobile Number" value={c.mobile_number} icon={Phone} />
+            {c.alternate_phone && (
+              <ResultItem label="Additional Phone(s)" value={c.alternate_phone} icon={Phone} />
+            )}
             <ResultItem label="Email" value={c.email} icon={Mail} />
             <ResultItem label="Website" value={c.website} icon={Globe} />
             <ResultItem label="Industry" value={c.industry} />
