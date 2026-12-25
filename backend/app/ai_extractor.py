@@ -140,6 +140,32 @@ def get_openai_key() -> str:
 
 def get_openai_model() -> str:
     return (os.getenv("OPENAI_MODEL") or config.OPENAI_MODEL or "gpt-4o-mini").strip()
+
+
+def get_gemini_key() -> str:
+    return (os.getenv("GEMINI_API_KEY") or config.GEMINI_API_KEY or "").strip()
+
+
+def get_gemini_model() -> str:
+    return (os.getenv("GEMINI_MODEL") or config.GEMINI_MODEL or "gemini-2.5-flash").strip()
+
+
+def is_gemini_configured() -> bool:
+    key = get_gemini_key()
+    return bool(key and len(key) >= 15)
+
+
+def get_groq_key() -> str:
+    return (os.getenv("GROQ_API_KEY") or config.GROQ_API_KEY or "").strip()
+
+
+def get_groq_model() -> str:
+    return (os.getenv("GROQ_MODEL") or config.GROQ_MODEL or "qwen/qwen3.8-27b").strip()
+
+
+def is_groq_configured() -> bool:
+    key = get_groq_key()
+    return bool(key and key.startswith("gsk_"))
 _EMAIL_RE = re.compile(r"\b[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}\b")
 _URL_RE = re.compile(r"(?:https?://)?(?:www\.)?[a-zA-Z0-9\-]+(?:\.[a-zA-Z0-9\-]+)+(?:/[^\s,;)]*)?", re.IGNORECASE)
 _PHONE_RE = re.compile(r"(?:\+91[\s\-]?|0)?[6-9]\d{4}[\s\-]?\d{5}|\+?\d{1,3}[\s\-]\(?\d{2,4}\)?[\s\-]\d{3,4}[\s\-]\d{3,4}")
@@ -289,6 +315,249 @@ def _normalize_social(raw: Any) -> dict[str, str]:
 def _normalize_phone(raw: str) -> str:
     cleaned = re.sub(r"[^\d+\-\s()]", "", raw).strip()
     return re.sub(r"\s{2,}", " ", cleaned)
+
+
+def extract_with_groq(
+    front_bytes: Optional[bytes],
+    back_bytes: Optional[bytes],
+    ocr_front: str = "",
+    ocr_back: str = "",
+) -> dict[str, Any]:
+    """
+    Use Groq Vision API (free tier at console.groq.com/keys) with Llama 4 Vision models
+    via OpenAI-compatible REST endpoint using httpx (zero extra SDK installs).
+    """
+    import httpx
+
+    api_key = get_groq_key()
+    model = get_groq_model()
+    url = "https://api.groq.com/openai/v1/chat/completions"
+
+    system_prompt = (
+        "You are SmartCard AI, an expert multilingual visiting/business card OCR and structured data extractor. "
+        "Accurately read text in English, Gujarati (ગુજરાતી), and Hindi (हिन्दी) — including mixed-script Indian cards, "
+        "rotated/sideways cards, colored designs, logos, and QR footers. "
+        "Inspect BOTH front and back images (if both are provided) and combine all unique information. "
+        "If there are multiple addresses (e.g., Work / Factory / Head Office / Delhi Office), include ALL of them joined with ' | '. "
+        "If there is NO postal address printed on the card, return an empty string \"\" for \"complete_address\". "
+        "NEVER put phone numbers, emails, websites, bank details, QR donation slogans, GSTIN, or taglines inside \"complete_address\" or \"person_name\". "
+        "For business taglines like 'Manufacturer & Exporter of ...' or 'ISO 9001:2015 Certified', do NOT put them in \"designation\". "
+        "Infer \"industry\" concisely from the company name, services, and products (not from bank/payment footer details). "
+        "CRITICAL SCRIPT RULE: Read Gujarati (ગુજરાતી) and Hindi (हिन्दी) characters carefully and faithfully! "
+        "Keep Gujarati/Hindi company names, person names, and addresses in their exact original Unicode script (do NOT loosely guess or mistransliterate into English words). "
+        "Format +91 mobile numbers as '+91 XXXXX XXXXX'. "
+        "If a person's name is absent (e.g., shop/charity card), return \"\" for \"person_name\". "
+        "Return ONLY a valid JSON object with these exact keys:\n"
+        "{\n"
+        '  "person_name": "", "designation": "", "company_name": "", "mobile_number": "", '
+        '  "alternate_phone": "", "email": "", "website": "", "complete_address": "", '
+        '  "industry": "", "gstin": "", '
+        '  "social_links": {"linkedin": "", "instagram": "", "facebook": "", "twitter": "", "whatsapp": "", "youtube": ""}, '
+        '  "raw_ocr_front": "", "raw_ocr_back": "", "detected_languages": ["English"], "confidence_notes": ""\n'
+        "}\n"
+        "Use empty strings for missing fields. Never invent details."
+    )
+
+    user_content: list[dict[str, Any]] = [
+        {
+            "type": "text",
+            "text": (
+                "Extract all visiting card details from the provided card side(s)."
+                + (f"\nSupplemental OCR (Front):\n{ocr_front}" if ocr_front else "")
+                + (f"\nSupplemental OCR (Back):\n{ocr_back}" if ocr_back else "")
+            ),
+        }
+    ]
+    if front_bytes:
+        user_content.append({"type": "text", "text": "FRONT SIDE IMAGE:"})
+        user_content.append({"type": "image_url", "image_url": {"url": image_bytes_to_data_url(front_bytes)}})
+    if back_bytes:
+        user_content.append({"type": "text", "text": "BACK SIDE IMAGE:"})
+        user_content.append({"type": "image_url", "image_url": {"url": image_bytes_to_data_url(back_bytes)}})
+
+    payload = {
+        "model": model,
+        "temperature": 0.0,
+        "response_format": {"type": "json_object"},
+        "messages": [
+            {"role": "system", "content": system_prompt},
+            {"role": "user", "content": user_content},
+        ],
+    }
+
+    with httpx.Client(timeout=45.0) as client:
+        resp = client.post(
+            url,
+            headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
+            json=payload,
+        )
+        if resp.status_code != 200:
+            raise RuntimeError(f"Groq API HTTP {resp.status_code}: {resp.text[:300]}")
+        data = resp.json()
+
+    text_out = ((data.get("choices") or [{}])[0].get("message") or {}).get("content") or "{}"
+    text_out = text_out.strip()
+    if text_out.startswith("```"):
+        text_out = re.sub(r"^```(?:json)?\s*|\s*```$", "", text_out, flags=re.DOTALL).strip()
+
+    parsed = json.loads(text_out)
+    langs = parsed.get("detected_languages")
+    if not isinstance(langs, list):
+        langs = []
+    langs = [str(l).strip() for l in langs if str(l).strip()]
+
+    return {
+        "person_name": str(parsed.get("person_name") or "").strip(),
+        "designation": str(parsed.get("designation") or "").strip(),
+        "company_name": str(parsed.get("company_name") or "").strip(),
+        "mobile_number": _format_phone_clean(str(parsed.get("mobile_number") or "")),
+        "alternate_phone": _format_phone_clean(str(parsed.get("alternate_phone") or "")),
+        "email": str(parsed.get("email") or "").strip().lower(),
+        "website": str(parsed.get("website") or "").strip(),
+        "complete_address": str(parsed.get("complete_address") or "").strip(),
+        "industry": str(parsed.get("industry") or "").strip(),
+        "gstin": str(parsed.get("gstin") or "").strip().upper(),
+        "social_links": _normalize_social(parsed.get("social_links")),
+        "raw_ocr_front": str(parsed.get("raw_ocr_front") or ocr_front or "").strip(),
+        "raw_ocr_back": str(parsed.get("raw_ocr_back") or ocr_back or "").strip(),
+        "detected_languages": langs or detect_scripts_in_text(f"{ocr_front}\n{ocr_back}"),
+        "extraction_engine": f"groq:{model}",
+        "confidence_notes": str(parsed.get("confidence_notes") or "Extracted with Groq Vision AI.").strip(),
+        "scan_date": date.today().isoformat(),
+    }
+
+
+def extract_with_gemini(
+    front_bytes: Optional[bytes],
+    back_bytes: Optional[bytes],
+    ocr_front: str = "",
+    ocr_back: str = "",
+) -> dict[str, Any]:
+    """
+    Use Google Gemini Vision REST API (free tier available at aistudio.google.com/apikey)
+    to accurately read front & back visiting cards in English, Gujarati, and Hindi.
+    Uses httpx directly — zero extra SDK installs required.
+    """
+    import base64
+    import httpx
+
+    api_key = get_gemini_key()
+    model = get_gemini_model()
+    url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+
+    prompt = (
+        "You are SmartCard AI, an expert multilingual visiting/business card OCR and structured data extractor. "
+        "Accurately read text in English, Gujarati (ગુજરાતી), and Hindi (हिन्दी) — including mixed-script Indian cards, "
+        "rotated/sideways cards, colored designs, logos, and QR footers. "
+        "Inspect BOTH front and back images (if both are provided) and combine all unique information. "
+        "If there are multiple addresses (e.g., Work / Factory / Head Office / Delhi Office), include ALL of them joined with ' | '. "
+        "If there is NO postal address printed on the card, return an empty string \"\" for \"complete_address\". "
+        "NEVER put phone numbers, emails, websites, bank details, QR donation slogans, GSTIN, or taglines inside \"complete_address\" or \"person_name\". "
+        "For business taglines like 'Manufacturer & Exporter of ...' or 'ISO 9001:2015 Certified', do NOT put them in \"designation\". "
+        "Infer \"industry\" concisely from the company name, services, and products (not from bank/payment footer details). "
+        "Return Indian GSTIN (15-character alphanumeric) carefully, and format +91 mobile numbers as '+91 XXXXX XXXXX'. "
+        "If a person's name is absent (e.g., charity/organization card), return \"\" for \"person_name\". "
+        "If text is in Gujarati or Hindi, preserve the clean native script (or include English if printed alongside). "
+        "Return ONLY a valid JSON object with these exact keys:\n"
+        "{\n"
+        '  "person_name": "",\n'
+        '  "designation": "",\n'
+        '  "company_name": "",\n'
+        '  "mobile_number": "",\n'
+        '  "alternate_phone": "",\n'
+        '  "email": "",\n'
+        '  "website": "",\n'
+        '  "complete_address": "",\n'
+        '  "industry": "",\n'
+        '  "gstin": "",\n'
+        '  "social_links": {\n'
+        '    "linkedin": "",\n'
+        '    "instagram": "",\n'
+        '    "facebook": "",\n'
+        '    "twitter": "",\n'
+        '    "whatsapp": "",\n'
+        '    "youtube": ""\n'
+        "  },\n"
+        '  "raw_ocr_front": "",\n'
+        '  "raw_ocr_back": "",\n'
+        '  "detected_languages": ["English"],\n'
+        '  "confidence_notes": ""\n'
+        "}\n"
+        "Use empty strings for fields not present on the card. Never invent contact details."
+    )
+
+    parts: list[dict[str, Any]] = [{"text": prompt}]
+    if ocr_front:
+        parts.append({"text": f"Supplemental OCR (Front):\n{ocr_front}"})
+    if ocr_back:
+        parts.append({"text": f"Supplemental OCR (Back):\n{ocr_back}"})
+    if front_bytes:
+        parts.append({"text": "FRONT SIDE IMAGE:"})
+        parts.append({
+            "inline_data": {
+                "mime_type": "image/jpeg",
+                "data": base64.b64encode(front_bytes).decode("ascii"),
+            }
+        })
+    if back_bytes:
+        parts.append({"text": "BACK SIDE IMAGE:"})
+        parts.append({
+            "inline_data": {
+                "mime_type": "image/jpeg",
+                "data": base64.b64encode(back_bytes).decode("ascii"),
+            }
+        })
+
+    payload = {
+        "contents": [{"parts": parts}],
+        "generationConfig": {
+            "temperature": 0.0,
+            "responseMimeType": "application/json",
+        },
+    }
+
+    with httpx.Client(timeout=45.0) as client:
+        resp = client.post(url, params={"key": api_key}, json=payload)
+        if resp.status_code != 200:
+            raise RuntimeError(f"Gemini API HTTP {resp.status_code}: {resp.text[:300]}")
+        data = resp.json()
+
+    candidates = data.get("candidates") or []
+    if not candidates:
+        raise RuntimeError("Gemini API returned no candidates.")
+    text_out = ""
+    for part in (candidates[0].get("content") or {}).get("parts") or []:
+        if "text" in part:
+            text_out += part["text"]
+    text_out = text_out.strip()
+    if text_out.startswith("```"):
+        text_out = re.sub(r"^```(?:json)?\s*|\s*```$", "", text_out, flags=re.DOTALL).strip()
+
+    parsed = json.loads(text_out or "{}")
+    langs = parsed.get("detected_languages")
+    if not isinstance(langs, list):
+        langs = []
+    langs = [str(l).strip() for l in langs if str(l).strip()]
+
+    return {
+        "person_name": str(parsed.get("person_name") or "").strip(),
+        "designation": str(parsed.get("designation") or "").strip(),
+        "company_name": str(parsed.get("company_name") or "").strip(),
+        "mobile_number": _format_phone_clean(str(parsed.get("mobile_number") or "")),
+        "alternate_phone": _format_phone_clean(str(parsed.get("alternate_phone") or "")),
+        "email": str(parsed.get("email") or "").strip().lower(),
+        "website": str(parsed.get("website") or "").strip(),
+        "complete_address": str(parsed.get("complete_address") or "").strip(),
+        "industry": str(parsed.get("industry") or "").strip(),
+        "gstin": str(parsed.get("gstin") or "").strip().upper(),
+        "social_links": _normalize_social(parsed.get("social_links")),
+        "raw_ocr_front": str(parsed.get("raw_ocr_front") or ocr_front or "").strip(),
+        "raw_ocr_back": str(parsed.get("raw_ocr_back") or ocr_back or "").strip(),
+        "detected_languages": langs or detect_scripts_in_text(f"{ocr_front}\n{ocr_back}"),
+        "extraction_engine": f"gemini:{model}",
+        "confidence_notes": str(parsed.get("confidence_notes") or "Extracted with Google Gemini Vision AI.").strip(),
+        "scan_date": date.today().isoformat(),
+    }
 
 
 def extract_with_openai(

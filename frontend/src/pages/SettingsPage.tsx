@@ -18,6 +18,54 @@ export const SettingsPage: React.FC = () => {
   const [pwMsg, setPwMsg] = useState<string | null>(null);
   const [pwError, setPwError] = useState<string | null>(null);
 
+  const [groqKey, setGroqKey] = useState('');
+  const [groqModel, setGroqModel] = useState('qwen/qwen3.8-27b');
+  const [groqMsg, setGroqMsg] = useState<string | null>(null);
+  const [groqError, setGroqError] = useState<string | null>(null);
+  const [savingGroq, setSavingGroq] = useState(false);
+
+  const handleSaveGroqKey = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setGroqMsg(null);
+    setGroqError(null);
+    setSavingGroq(true);
+    try {
+      const res = await api.saveGroqKey({ api_key: groqKey, model: groqModel });
+      setGroqMsg(`Groq Vision activated (${res.model})! Free fast Vision AI scanning is now live.`);
+      setGroqKey('');
+      const updated = await api.health();
+      setHealth(updated);
+    } catch (err: unknown) {
+      setGroqError(err instanceof Error ? err.message : 'Failed to save Groq API key.');
+    } finally {
+      setSavingGroq(false);
+    }
+  };
+
+  const [geminiKey, setGeminiKey] = useState('');
+  const [geminiModel, setGeminiModel] = useState('gemini-2.5-flash');
+  const [geminiMsg, setGeminiMsg] = useState<string | null>(null);
+  const [geminiError, setGeminiError] = useState<string | null>(null);
+  const [savingGemini, setSavingGemini] = useState(false);
+
+  const handleSaveGeminiKey = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setGeminiMsg(null);
+    setGeminiError(null);
+    setSavingGemini(true);
+    try {
+      const res = await api.saveGeminiKey({ api_key: geminiKey, model: geminiModel });
+      setGeminiMsg(`Gemini Vision activated (${res.model})! Free high-accuracy English, Gujarati & Hindi scanning is now live.`);
+      setGeminiKey('');
+      const updated = await api.health();
+      setHealth(updated);
+    } catch (err: unknown) {
+      setGeminiError(err instanceof Error ? err.message : 'Failed to save Gemini API key.');
+    } finally {
+      setSavingGemini(false);
+    }
+  };
+
   const [apiKey, setApiKey] = useState('');
   const [aiModel, setAiModel] = useState('gpt-4o-mini');
   const [aiMsg, setAiMsg] = useState<string | null>(null);
@@ -94,9 +142,21 @@ export const SettingsPage: React.FC = () => {
           />
           <StatusTile
             icon={Sparkles}
+            title="Groq Vision (FREE)"
+            active={!!health?.ai.groq_configured}
+            detail={health?.ai.groq_configured ? `${health.ai.groq_model || 'qwen/qwen3.8-27b'} ready` : 'Add gsk_... key below'}
+          />
+          <StatusTile
+            icon={Sparkles}
+            title="Gemini Vision (FREE)"
+            active={!!health?.ai.gemini_configured}
+            detail={health?.ai.gemini_configured ? `${health.ai.gemini_model} ready` : 'Add free key below'}
+          />
+          <StatusTile
+            icon={Sparkles}
             title="OpenAI Vision AI"
             active={!!health?.ai.openai_configured}
-            detail={health?.ai.openai_configured ? `${health.ai.model} ready` : 'Add OPENAI_API_KEY in .env'}
+            detail={health?.ai.openai_configured ? `${health.ai.model} ready` : 'Optional fallback'}
           />
           <StatusTile
             icon={Languages}
@@ -115,6 +175,93 @@ export const SettingsPage: React.FC = () => {
             detail={health?.ocr.windows_ocr ? 'Active & ready (English)' : 'Windows 10/11 only'}
           />
         </div>
+        {/* Recommended FREE Groq Vision Card (Llama 4 Vision) */}
+        <form onSubmit={handleSaveGroqKey} className="mt-4 rounded-xl border border-orange-200 bg-orange-50/70 p-4">
+          <p className="text-xs font-bold text-orange-900">
+            {health?.ai.groq_configured
+              ? `Groq Vision Active (${health.ai.groq_model}) — Free Tier Llama 4 Vision`
+              : 'Free Vision AI: Groq Vision (Llama 4 Scout / Maverick)'}
+          </p>
+          <p className="mt-1 text-[11px] text-orange-800">
+            Get a free key at{' '}
+            <a href="https://console.groq.com/keys" target="_blank" rel="noreferrer" className="font-semibold underline">
+              console.groq.com/keys
+            </a>{' '}
+            (starts with <code className="rounded bg-orange-100 px-1 font-mono">gsk_</code>). Activates immediately and saves safely to{' '}
+            <code className="rounded bg-orange-100 px-1 font-mono">backend/.env</code>.
+          </p>
+          {groqMsg && <p className="mt-2 rounded-lg bg-emerald-100 px-3 py-2 text-xs font-semibold text-emerald-900">{groqMsg}</p>}
+          {groqError && <p className="mt-2 rounded-lg bg-red-100 px-3 py-2 text-xs font-semibold text-red-700">{groqError}</p>}
+          <div className="mt-3 flex flex-col gap-2 sm:flex-row">
+            <input
+              type="password"
+              required
+              value={groqKey}
+              onChange={(e) => setGroqKey(e.target.value)}
+              placeholder="gsk_..."
+              className="flex-1 rounded-xl border border-orange-200 bg-white px-3 py-2 text-sm focus:border-orange-500 focus:outline-none"
+            />
+            <select
+              value={groqModel}
+              onChange={(e) => setGroqModel(e.target.value)}
+              className="rounded-xl border border-orange-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 focus:border-orange-500 focus:outline-none"
+            >
+              <option value="qwen/qwen3.8-27b">Qwen 3.8 27B Vision (Free & Best)</option>
+            </select>
+            <button
+              type="submit"
+              disabled={savingGroq}
+              className="rounded-xl bg-orange-600 px-4 py-2 text-xs font-bold text-white hover:bg-orange-700 disabled:opacity-60"
+            >
+              {savingGroq ? 'Saving...' : 'Activate Free Groq'}
+            </button>
+          </div>
+        </form>
+
+        {/* Recommended FREE Google Gemini Vision Card */}
+        <form onSubmit={handleSaveGeminiKey} className="mt-4 rounded-xl border border-emerald-200 bg-emerald-50/70 p-4">
+          <p className="text-xs font-bold text-emerald-900">
+            {health?.ai.gemini_configured
+              ? `Google Gemini Vision Active (${health.ai.gemini_model}) — Free English, Gujarati & Hindi AI`
+              : 'Recommended FREE AI: Google Gemini Vision (English, Gujarati & Hindi)'}
+          </p>
+          <p className="mt-1 text-[11px] text-emerald-800">
+            Get a free API key at{' '}
+            <a href="https://aistudio.google.com/apikey" target="_blank" rel="noreferrer" className="font-semibold underline">
+              aistudio.google.com/apikey
+            </a>{' '}
+            (no credit card required). Paste it below — activates immediately and saves safely to{' '}
+            <code className="rounded bg-emerald-100 px-1 font-mono">backend/.env</code>.
+          </p>
+          {geminiMsg && <p className="mt-2 rounded-lg bg-emerald-100 px-3 py-2 text-xs font-semibold text-emerald-900">{geminiMsg}</p>}
+          {geminiError && <p className="mt-2 rounded-lg bg-red-100 px-3 py-2 text-xs font-semibold text-red-700">{geminiError}</p>}
+          <div className="mt-3 flex flex-col gap-2 sm:flex-row">
+            <input
+              type="password"
+              required
+              value={geminiKey}
+              onChange={(e) => setGeminiKey(e.target.value)}
+              placeholder="AIza..."
+              className="flex-1 rounded-xl border border-emerald-200 bg-white px-3 py-2 text-sm focus:border-emerald-500 focus:outline-none"
+            />
+            <select
+              value={geminiModel}
+              onChange={(e) => setGeminiModel(e.target.value)}
+              className="rounded-xl border border-emerald-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 focus:border-emerald-500 focus:outline-none"
+            >
+              <option value="gemini-2.5-flash">gemini-2.5-flash (Best & Free)</option>
+              <option value="gemini-2.0-flash">gemini-2.0-flash (Fast & Free)</option>
+            </select>
+            <button
+              type="submit"
+              disabled={savingGemini}
+              className="rounded-xl bg-emerald-600 px-4 py-2 text-xs font-bold text-white hover:bg-emerald-700 disabled:opacity-60"
+            >
+              {savingGemini ? 'Saving...' : 'Activate Free Gemini'}
+            </button>
+          </div>
+        </form>
+
         <form onSubmit={handleSaveAiKey} className="mt-4 rounded-xl border border-blue-200 bg-blue-50/70 p-4">
           <p className="text-xs font-bold text-blue-900">
             {health?.ai.openai_configured

@@ -60,6 +60,18 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
 export const api = {
   health: () => request<HealthStatus>('/api/health'),
 
+  saveGroqKey: (payload: { api_key: string; model?: string }) =>
+    request<{ status: string; groq_configured: boolean; model: string }>('/api/settings/groq-key', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  saveGeminiKey: (payload: { api_key: string; model?: string }) =>
+    request<{ status: string; gemini_configured: boolean; model: string }>('/api/settings/gemini-key', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
   saveAiKey: (payload: { api_key: string; model?: string }) =>
     request<{ status: string; openai_configured: boolean; model: string }>('/api/settings/ai-key', {
       method: 'POST',

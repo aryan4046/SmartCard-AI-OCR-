@@ -131,6 +131,10 @@ export interface HealthStatus {
   service: string;
   database: string;
   ai: {
+    groq_configured?: boolean;
+    groq_model?: string;
+    gemini_configured?: boolean;
+    gemini_model?: string;
     openai_configured: boolean;
     model: string;
   };

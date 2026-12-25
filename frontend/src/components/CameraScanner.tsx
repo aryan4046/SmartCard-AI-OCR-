@@ -54,34 +54,61 @@ export const CameraScanner: React.FC<CameraScannerProps> = ({
     try {
       if (streamRef.current) {
         streamRef.current.getTracks().forEach((t) => t.stop());
+        streamRef.current = null;
       }
-      const stream = await navigator.mediaDevices.getUserMedia({
-        video: {
-          facingMode: { ideal: mode },
-          width: { ideal: 1920 },
-          height: { ideal: 1080 },
-        },
-        audio: false,
-      });
+      let stream: MediaStream;
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({
+          video: {
+            facingMode: { ideal: mode },
+            width: { ideal: 1280 },
+            height: { ideal: 720 },
+          },
+          audio: false,
+        });
+      } catch {
+        // Fallback with minimal constraints for older/strict mobile browsers
+        stream = await navigator.mediaDevices.getUserMedia({
+          video: { facingMode: mode },
+          audio: false,
+        });
+      }
       streamRef.current = stream;
+      setCardReady(false);
       setCameraOpen(true);
-      requestAnimationFrame(() => {
-        if (videoRef.current) {
-          videoRef.current.srcObject = stream;
-          videoRef.current
-            .play()
-            .then(() => setCardReady(true))
-            .catch(() => setCardReady(true));
-        }
-      });
-    } catch {
-      if (nativeCameraInputRef.current) {
-        nativeCameraInputRef.current.click();
-      } else {
-        setCameraError('Camera access was blocked. Allow camera permission in browser settings and try again.');
-      }
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Camera permission denied';
+      setCameraError(
+        `Could not start live camera (${msg}). Allow camera permission for this site (make sure you use https://) or tap below to use your phone camera.`
+      );
     }
   };
+
+  // Attach MediaStream reliably AFTER React mounts the full-screen <video> element (fixes iOS Safari black screen!)
+  useEffect(() => {
+    if (!cameraOpen || !streamRef.current) return;
+    const video = videoRef.current;
+    if (!video) return;
+
+    video.srcObject = streamRef.current;
+    video.setAttribute('playsinline', 'true');
+    video.setAttribute('webkit-playsinline', 'true');
+    video.muted = true;
+
+    const onReady = () => setCardReady(true);
+    video.addEventListener('loadedmetadata', onReady);
+    video.addEventListener('canplay', onReady);
+
+    video
+      .play()
+      .then(() => setCardReady(true))
+      .catch(() => setCardReady(true));
+
+    return () => {
+      video.removeEventListener('loadedmetadata', onReady);
+      video.removeEventListener('canplay', onReady);
+    };
+  }, [cameraOpen, facingMode]);
 
   // Lock body scroll while full-screen camera is open
   useEffect(() => {
@@ -255,9 +282,16 @@ export const CameraScanner: React.FC<CameraScannerProps> = ({
         )}
 
         {cameraError && (
-          <p className="mt-2 rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-800 ring-1 ring-amber-200">
-            {cameraError}
-          </p>
+          <div className="mt-2 space-y-2 rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-800 ring-1 ring-amber-200">
+            <p>{cameraError}</p>
+            <button
+              type="button"
+              onClick={() => nativeCameraInputRef.current?.click()}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-amber-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-amber-700"
+            >
+              <Camera className="h-3.5 w-3.5" /> Open Phone Camera App
+            </button>
+          </div>
         )}
 
         <input

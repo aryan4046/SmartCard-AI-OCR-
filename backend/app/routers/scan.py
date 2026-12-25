@@ -6,7 +6,16 @@ from typing import Optional
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile, status
 from fastapi.responses import FileResponse
 
-from ..ai_extractor import empty_extraction, extract_with_openai, is_openai_configured, parse_card_text_heuristic
+from ..ai_extractor import (
+    empty_extraction,
+    extract_with_gemini,
+    extract_with_groq,
+    extract_with_openai,
+    is_gemini_configured,
+    is_groq_configured,
+    is_openai_configured,
+    parse_card_text_heuristic,
+)
 from ..config import MAX_IMAGE_SIZE_MB
 from ..database import execute_returning_id, fetch_one, serialize_contact, utc_now_iso
 from ..duplicate_service import find_duplicates
@@ -92,11 +101,36 @@ async def extract_card(
     except Exception as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"Could not process card image: {exc}")
 
-    # Structured AI extraction
+    # Structured AI extraction (priority: Groq Vision -> Gemini Vision -> OpenAI Vision -> Local OCR)
+    groq_ready = is_groq_configured()
+    gemini_ready = is_gemini_configured()
     openai_ready = is_openai_configured()
     warnings: list[str] = []
+    extracted = None
 
-    if openai_ready and (front_enhanced or back_enhanced):
+    if groq_ready and (front_enhanced or back_enhanced):
+        try:
+            extracted = extract_with_groq(
+                front_bytes=front_enhanced,
+                back_bytes=back_enhanced,
+                ocr_front=ocr_front,
+                ocr_back=ocr_back,
+            )
+        except Exception as exc:
+            warnings.append(f"Groq Vision failed ({exc}); trying fallback extractor.")
+
+    if extracted is None and gemini_ready and (front_enhanced or back_enhanced):
+        try:
+            extracted = extract_with_gemini(
+                front_bytes=front_enhanced,
+                back_bytes=back_enhanced,
+                ocr_front=ocr_front,
+                ocr_back=ocr_back,
+            )
+        except Exception as exc:
+            warnings.append(f"Gemini Vision failed ({exc}); trying fallback extractor.")
+
+    if extracted is None and openai_ready and (front_enhanced or back_enhanced):
         try:
             extracted = extract_with_openai(
                 front_bytes=front_enhanced,
@@ -107,28 +141,25 @@ async def extract_card(
             if ocr_engines_used:
                 extracted["extraction_engine"] = f"{'+'.join(ocr_engines_used)}+{extracted['extraction_engine']}"
         except Exception as exc:
-            warnings.append(f"OpenAI Vision request failed ({exc}); fell back to local parser.")
-            extracted = parse_card_text_heuristic(ocr_front, ocr_back, engine="+".join(ocr_engines_used) or "heuristic")
-    elif ocr_front or ocr_back:
-        extracted = parse_card_text_heuristic(
-            ocr_front,
-            ocr_back,
-            engine="+".join(ocr_engines_used) if ocr_engines_used else "heuristic",
-        )
-        if not openai_ready and not ocr_engines_used:
-            warnings.append(
-                "OPENAI_API_KEY is not configured — used local parser. Set OPENAI_API_KEY in backend/.env for high-accuracy English, Gujarati & Hindi Vision AI extraction."
+            warnings.append(f"OpenAI Vision failed ({exc}); fell back to local OCR.")
+
+    if extracted is None:
+        if ocr_front or ocr_back:
+            extracted = parse_card_text_heuristic(
+                ocr_front,
+                ocr_back,
+                engine="+".join(ocr_engines_used) if ocr_engines_used else "heuristic",
             )
-    else:
-        caps = detect_ocr_capabilities()
-        extracted = empty_extraction(
-            engine="manual_review",
-            notes="Card image(s) saved. No active OCR/Vision engine detected in this environment — enter details below or configure OPENAI_API_KEY in backend/.env (or install PaddleOCR/EasyOCR).",
-        )
-        if not openai_ready and not caps["paddleocr"] and not caps["easyocr"]:
-            warnings.append(
-                "Images uploaded successfully, but neither OPENAI_API_KEY nor a local OCR engine (PaddleOCR / EasyOCR) is configured yet. You can still review/enter fields manually or paste card text to auto-parse."
+        else:
+            caps = detect_ocr_capabilities()
+            extracted = empty_extraction(
+                engine="manual_review",
+                notes="Card image(s) saved. Add a free GEMINI_API_KEY in Settings for English, Gujarati & Hindi Vision AI extraction.",
             )
+            if not gemini_ready and not openai_ready and not caps["tesseract"] and not caps["windows_ocr"]:
+                warnings.append(
+                    "No AI or OCR engine is configured. Add a free Gemini API key in Settings (aistudio.google.com/apikey)."
+                )
 
     extracted["front_image_path"] = front_rel
     extracted["back_image_path"] = back_rel
@@ -149,6 +180,8 @@ async def extract_card(
         "duplicates": duplicates,
         "warnings": warnings,
         "capabilities": {
+            "groq_vision": groq_ready,
+            "gemini_vision": gemini_ready,
             "openai_vision": openai_ready,
             **detect_ocr_capabilities(),
         },
